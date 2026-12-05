@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     rag_chunk_size: int = Field(default=1000, gt=0)
     rag_chunk_overlap: int = Field(default=200, ge=0)
     rag_search_k: int = Field(default=3, gt=0)
+    rag_llm_model: str = Field(default="gpt-4o-mini")
+    rag_llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    rag_llm_timeout: float = Field(default=30.0, gt=0)
     rag_default_doc_type: str = Field(default="general")
     rag_doc_type_rules: dict[str, list[str]] = Field(
         default_factory=lambda: {
