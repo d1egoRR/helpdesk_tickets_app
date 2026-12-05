@@ -32,9 +32,20 @@ Helpdesk ticket management API built with Python, FastAPI, LangChain, and LangGr
 │           │       └── health.py
 │           └── outbound/
 │               └── vectorstore/
-│                   └── chroma_setup.py
+│                   ├── chroma_setup.py
+│                   ├── confidence_calculator.py
+│                   ├── prompts.py
+│                   ├── schemas.py
+│                   └── vector_rag_service.py
 └── tests/
-    └── test_health.py
+    └── adapters/
+        ├── inbound/
+        │   └── http/
+        │       └── test_health.py
+        └── outbound/
+            └── vectorstore/
+                ├── test_confidence_calculator.py
+                └── test_vector_rag_service.py
 ```
 
 Additional architectural layers (`domain`, `application`) will be added incrementally as ticket, chat, and AI agent use cases are implemented.
