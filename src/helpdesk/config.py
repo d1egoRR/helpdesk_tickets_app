@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     rag_llm_model: str = Field(default="gpt-4o-mini")
     rag_llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     rag_llm_timeout: float = Field(default=30.0, gt=0)
+    graph_llm_model: str = Field(default="gpt-4o-mini")
+    graph_llm_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    graph_llm_timeout: float = Field(default=30.0, gt=0)
     rag_default_doc_type: str = Field(default="general")
     rag_doc_type_rules: dict[str, list[str]] = Field(
         default_factory=lambda: {
