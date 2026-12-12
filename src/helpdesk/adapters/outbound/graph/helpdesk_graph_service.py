@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from helpdesk.adapters.outbound.graph.prompts import CLASSIFY_WITH_CONTEXT_PROMPT
 from helpdesk.adapters.outbound.graph.schemas import (
     ClassificationLLMResponse,
+    GraphRoute,
     TicketCategory,
 )
 from helpdesk.adapters.outbound.vectorstore.vector_rag_service import (
@@ -198,6 +199,24 @@ class HelpdeskGraphService:
                 "Final response generated automatically",
             ],
         }
+
+    def decide_from_classification(self, state: HelpdeskState) -> GraphRoute:
+        """Route to final response when automatic, otherwise escalate to a human."""
+        category = (state.get("category") or TicketCategory.ESCALATED).strip().lower()
+
+        if category == TicketCategory.AUTOMATIC:
+            return GraphRoute.FINAL_RESPONSE
+
+        return GraphRoute.ESCALATE
+
+    def decide_from_human(self, state: HelpdeskState) -> GraphRoute:
+        """Route to human response processing when an answer is present, otherwise wait."""
+        human_answer = (state.get("human_answer") or "").strip()
+
+        if human_answer:
+            return GraphRoute.PROCESS_HUMAN
+
+        return GraphRoute.WAIT
 
     def _create_llm(self) -> ChatOpenAI:
         """Validate LLM configuration and instantiate the ChatOpenAI client."""

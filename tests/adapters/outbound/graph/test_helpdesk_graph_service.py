@@ -7,6 +7,7 @@ from pydantic import SecretStr, ValidationError
 import helpdesk.adapters.outbound.graph.helpdesk_graph_service as graph_module
 from helpdesk.adapters.outbound.graph import (
     ClassificationLLMResponse,
+    GraphRoute,
     HelpdeskGraphService,
     HelpdeskState,
     TicketCategory,
@@ -500,3 +501,55 @@ def test_generate_final_response_builds_automatic_answer_without_sources(
             "Final response generated automatically",
         ],
     }
+
+
+@pytest.mark.parametrize("category", [TicketCategory.AUTOMATIC, "automatic", "  AUTOMATIC  "])
+def test_decide_from_classification_routes_automatic_to_final_response(
+    monkeypatch: pytest.MonkeyPatch,
+    category: str,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    route = service.decide_from_classification(_make_state(category=category))
+
+    assert route == GraphRoute.FINAL_RESPONSE
+
+
+@pytest.mark.parametrize("category", [TicketCategory.ESCALATED, "", "   ", "unknown"])
+def test_decide_from_classification_routes_non_automatic_to_escalate(
+    monkeypatch: pytest.MonkeyPatch,
+    category: str,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    route = service.decide_from_classification(_make_state(category=category))
+
+    assert route == GraphRoute.ESCALATE
+
+
+def test_decide_from_human_routes_to_process_human_when_answer_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    route = service.decide_from_human(
+        _make_state(human_answer="  Issue resolved manually by support.  ")
+    )
+
+    assert route == GraphRoute.PROCESS_HUMAN
+
+
+@pytest.mark.parametrize("human_answer", [None, "", "   "])
+def test_decide_from_human_routes_to_wait_when_answer_is_missing_or_blank(
+    monkeypatch: pytest.MonkeyPatch,
+    human_answer: str | None,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    route = service.decide_from_human(_make_state(human_answer=human_answer))
+
+    assert route == GraphRoute.WAIT

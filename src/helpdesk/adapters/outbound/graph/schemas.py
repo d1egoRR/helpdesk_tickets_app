@@ -10,6 +10,15 @@ class TicketCategory(StrEnum):
     ESCALATED = "escalated"
 
 
+class GraphRoute(StrEnum):
+    """Conditional routing outcomes for LangGraph conditional edges."""
+
+    FINAL_RESPONSE = "final_response"
+    ESCALATE = "escalate"
+    PROCESS_HUMAN = "process_human"
+    WAIT = "wait"
+
+
 class ClassificationLLMResponse(BaseModel):
     """Structured output returned by the LLM when classifying a ticket with RAG context."""
 
