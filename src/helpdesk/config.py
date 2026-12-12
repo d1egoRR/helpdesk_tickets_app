@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     openai_api_key: SecretStr | None = Field(default=None)
 
     chromadb_path: Path = Field(default=Path("./chroma_db"))
+    checkpoint_db_path: Path = Field(default=Path("./data/helpdesk_checkpoints.db"))
     docs_path: Path = Field(default=Path("./docs"))
     embeddings_model: str = Field(default="text-embedding-3-large")
     chroma_collection_name: str = Field(default="helpdesk_knowledge")

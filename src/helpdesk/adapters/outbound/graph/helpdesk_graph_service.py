@@ -1,9 +1,13 @@
 import logging
+import sqlite3
 from operator import add
+from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
 from langchain_openai import ChatOpenAI
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from pydantic import SecretStr
 
 from helpdesk.adapters.outbound.graph.prompts import CLASSIFY_WITH_CONTEXT_PROMPT
@@ -53,6 +57,12 @@ class HelpdeskGraphService:
             settings=self.settings,
         )
         self.graph: StateGraph | None = None
+
+    @staticmethod
+    def build(db_path: Path | str | None = None) -> CompiledStateGraph:
+        """Instantiate the service, compile the helpdesk graph, and return it."""
+        service = HelpdeskGraphService()
+        return service.compile(db_path=db_path)
 
     def process_rag(self, state: HelpdeskState) -> dict[str, Any]:
         """Query the RAG service with the ticket query and return state updates."""
@@ -257,6 +267,36 @@ class HelpdeskGraphService:
         self.graph = graph
         logger.info("Helpdesk StateGraph created successfully")
         return self.graph
+
+    def compile(self, db_path: Path | str | None = None) -> CompiledStateGraph:
+        """Create the graph if needed and compile it with a SQLite checkpointer."""
+        if self.graph is None:
+            self.create_graph()
+
+        resolved_path = (
+            str(db_path)
+            if db_path is not None
+            else str(self.settings.checkpoint_db_path)
+        )
+        if resolved_path != ":memory:":
+            Path(resolved_path).parent.mkdir(parents=True, exist_ok=True)
+
+        conn = sqlite3.connect(
+            resolved_path,
+            check_same_thread=False,
+        )
+        checkpointer = SqliteSaver(conn)
+        checkpointer.setup()
+
+        assert self.graph is not None
+        compiled = self.graph.compile(
+            checkpointer=checkpointer,
+            interrupt_before=[GraphNode.PROCESS_HUMAN_RESPONSE],
+        )
+        logger.info(
+            f"Helpdesk graph compiled with SQLite checkpointer ({resolved_path})"
+        )
+        return compiled
 
     def _create_llm(self) -> ChatOpenAI:
         """Validate LLM configuration and instantiate the ChatOpenAI client."""

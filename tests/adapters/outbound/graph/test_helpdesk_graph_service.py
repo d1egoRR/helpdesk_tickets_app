@@ -2,7 +2,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from pydantic import SecretStr, ValidationError
 
 import helpdesk.adapters.outbound.graph.helpdesk_graph_service as graph_module
@@ -681,3 +683,89 @@ def test_create_graph_executes_escalation_with_human_response_end_to_end(
         "Escalated to human agent, awaiting intervention...",
         "Human agent provided a response",
     ]
+
+
+def test_compile_creates_graph_sqlite_db_and_returns_compiled_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    db_path = tmp_path / "checkpoints" / "helpdesk.db"
+    service = HelpdeskGraphService(settings=_make_settings(checkpoint_db_path=db_path))
+
+    compiled = service.compile()
+    try:
+        assert isinstance(service.graph, StateGraph)
+        assert isinstance(compiled, CompiledStateGraph)
+        assert isinstance(compiled.checkpointer, SqliteSaver)
+        assert compiled.interrupt_before_nodes == [GraphNode.PROCESS_HUMAN_RESPONSE]
+        assert db_path.exists()
+    finally:
+        assert isinstance(compiled.checkpointer, SqliteSaver)
+        compiled.checkpointer.conn.close()
+
+
+def test_compile_persists_state_and_interrupts_before_human_response(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="No relevant information was found.",
+        has_sufficient_context=False,
+        confidence=0.15,
+        sources=[],
+    )
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.ESCALATED,
+        justification="Requires manual refund approval.",
+    )
+
+    db_path = tmp_path / "helpdesk.db"
+    compiled = service.compile(db_path=db_path)
+    config = {"configurable": {"thread_id": "ticket-123"}}
+
+    try:
+        paused_result = compiled.invoke(
+            _make_state(
+                query="Refund duplicate invoice",
+                human_answer="Your refund has been issued.",
+            ),
+            config=config,
+        )
+
+        snapshot = compiled.get_state(config)
+        assert snapshot.next == (GraphNode.PROCESS_HUMAN_RESPONSE,)
+        assert paused_result["human_required"] is True
+        assert paused_result["final_answer"] is None
+        assert snapshot.values["category"] == TicketCategory.ESCALATED
+
+        resumed_result = compiled.invoke(None, config=config)
+
+        assert resumed_result["final_answer"] == "Your refund has been issued."
+        assert compiled.get_state(config).next == ()
+        assert resumed_result["history"][-1] == "Human agent provided a response"
+    finally:
+        assert isinstance(compiled.checkpointer, SqliteSaver)
+        compiled.checkpointer.conn.close()
+
+
+def test_build_instantiates_compiles_and_returns_compiled_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    db_path = tmp_path / "built_helpdesk.db"
+    settings = _make_settings(checkpoint_db_path=db_path)
+    monkeypatch.setattr(graph_module, "get_settings", lambda: settings)
+
+    compiled = HelpdeskGraphService.build()
+    try:
+        assert isinstance(compiled, CompiledStateGraph)
+        assert isinstance(compiled.checkpointer, SqliteSaver)
+        assert compiled.interrupt_before_nodes == [GraphNode.PROCESS_HUMAN_RESPONSE]
+        assert db_path.exists()
+    finally:
+        assert isinstance(compiled.checkpointer, SqliteSaver)
+        compiled.checkpointer.conn.close()

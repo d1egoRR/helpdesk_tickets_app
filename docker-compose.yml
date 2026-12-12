@@ -12,7 +12,9 @@ services:
       - ./pyproject.toml:/app/pyproject.toml
       - ./docs:/app/docs:ro
       - chroma_db:/app/chroma_db
+      - checkpoint_data:/app/data
     restart: unless-stopped
 
 volumes:
   chroma_db:
+  checkpoint_data:
