@@ -5,7 +5,8 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 import helpdesk.adapters.outbound.graph.helpdesk_graph_service as graph_module
-from helpdesk.adapters.outbound.graph import HelpdeskGraphService
+from helpdesk.adapters.outbound.graph import HelpdeskGraphService, HelpdeskState
+from helpdesk.adapters.outbound.vectorstore import RAGSearchResult
 from helpdesk.config import Settings
 
 
@@ -33,6 +34,34 @@ class FakeVectorRAGService:
     ) -> None:
         self.chroma_path = chroma_path
         self.settings = settings
+        self.invoked_queries: list[str] = []
+        self.search_result = RAGSearchResult(
+            answer="Default RAG answer",
+            has_sufficient_context=True,
+            confidence=0.85,
+            sources=["faq"],
+        )
+
+    def search(self, query: str) -> RAGSearchResult:
+        self.invoked_queries.append(query)
+        return self.search_result
+
+
+def _make_state(**overrides: Any) -> HelpdeskState:
+    state: HelpdeskState = {
+        "query": "How do I reset my password?",
+        "category": "",
+        "rag_answer": None,
+        "confidence": 0.0,
+        "sources": [],
+        "rag_context": None,
+        "human_required": False,
+        "human_answer": None,
+        "final_answer": None,
+        "history": [],
+    }
+    state.update(overrides)  # type: ignore[typeddict-item]
+    return state
 
 
 def _make_settings(**overrides: Any) -> Settings:
@@ -123,3 +152,74 @@ def test_settings_validates_graph_llm_fields() -> None:
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None, graph_llm_timeout=0)
+
+
+def test_process_rag_returns_updated_state_fields_and_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="Reset your password from the profile settings page.",
+        has_sufficient_context=True,
+        confidence=0.92,
+        sources=["faq", "manual"],
+    )
+
+    update = service.process_rag(_make_state(query="  How do I reset my password?  "))
+
+    assert service.rag.invoked_queries == ["How do I reset my password?"]
+    assert update["rag_answer"] == "Reset your password from the profile settings page."
+    assert update["rag_context"] == "Reset your password from the profile settings page."
+    assert update["confidence"] == 0.92
+    assert update["sources"] == ["faq", "manual"]
+    assert update["history"] == [
+        "RAG search completed (MultiQueryRetriever)",
+        "Confidence=0.92",
+        "Sources=2",
+        "Sufficient context=True",
+    ]
+
+
+def test_process_rag_handles_insufficient_context_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="No relevant information was found in the knowledge base.",
+        has_sufficient_context=False,
+        confidence=0.0,
+        sources=[],
+    )
+
+    update = service.process_rag(_make_state(query="Unknown issue"))
+
+    assert service.rag.invoked_queries == ["Unknown issue"]
+    assert update["rag_answer"] == "No relevant information was found in the knowledge base."
+    assert update["rag_context"] == "No relevant information was found in the knowledge base."
+    assert update["confidence"] == 0.0
+    assert update["sources"] == []
+    assert update["history"] == [
+        "RAG search completed (MultiQueryRetriever)",
+        "Confidence=0.00",
+        "Sources=0",
+        "Sufficient context=False",
+    ]
+
+
+def test_process_rag_skips_search_when_query_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    update = service.process_rag(_make_state(query="   "))
+
+    assert service.rag.invoked_queries == []
+    assert update == {
+        "rag_answer": None,
+        "confidence": 0.0,
+        "sources": [],
+        "history": ["RAG search skipped: empty query"],
+    }
