@@ -5,12 +5,19 @@ from typing import Annotated, Any, TypedDict
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
+from helpdesk.adapters.outbound.graph.prompts import CLASSIFY_WITH_CONTEXT_PROMPT
+from helpdesk.adapters.outbound.graph.schemas import (
+    ClassificationLLMResponse,
+    TicketCategory,
+)
 from helpdesk.adapters.outbound.vectorstore.vector_rag_service import (
     VectorRAGService,
 )
 from helpdesk.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+AUTO_CONFIDENCE_THRESHOLD = 0.60
 
 
 class HelpdeskState(TypedDict):
@@ -73,6 +80,58 @@ class HelpdeskGraphService:
                 f"Sufficient context={result.has_sufficient_context}",
             ],
         }
+
+    def classify_with_context(self, state: HelpdeskState) -> dict[str, Any]:
+        """Classify whether the query can be answered automatically or must be escalated."""
+        query = state.get("query", "").strip()
+        rag_context = state.get("rag_context") or ""
+        confidence = state.get("confidence", 0.0)
+
+        if not query:
+            logger.warning("Skipping classification because query is empty; escalating ticket")
+            return {
+                "category": TicketCategory.ESCALATED,
+                "history": [
+                    "Classification skipped: empty query",
+                    f"Classified as: {TicketCategory.ESCALATED}",
+                ],
+            }
+
+        try:
+            messages = CLASSIFY_WITH_CONTEXT_PROMPT.format_messages(
+                query=query,
+                rag_context=rag_context,
+                confidence=f"{confidence:.2f}",
+            )
+
+            structured_llm = self.llm.with_structured_output(ClassificationLLMResponse)
+            response = structured_llm.invoke(messages)
+
+            return {
+                "category": response.category,
+                "history": [
+                    f"Classified as: {response.category}",
+                    f"Justification: {response.justification}",
+                ],
+            }
+        except Exception:
+            logger.exception(
+                "Error classifying helpdesk query; falling back to confidence threshold"
+            )
+
+            category = (
+                TicketCategory.AUTOMATIC
+                if confidence >= AUTO_CONFIDENCE_THRESHOLD
+                else TicketCategory.ESCALATED
+            )
+
+            return {
+                "category": category,
+                "history": [
+                    f"Classification error, using confidence fallback ({confidence:.2f}): "
+                    f"{category}",
+                ],
+            }
 
     def _create_llm(self) -> ChatOpenAI:
         """Validate LLM configuration and instantiate the ChatOpenAI client."""

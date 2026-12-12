@@ -5,9 +5,26 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 import helpdesk.adapters.outbound.graph.helpdesk_graph_service as graph_module
-from helpdesk.adapters.outbound.graph import HelpdeskGraphService, HelpdeskState
+from helpdesk.adapters.outbound.graph import (
+    ClassificationLLMResponse,
+    HelpdeskGraphService,
+    HelpdeskState,
+    TicketCategory,
+)
 from helpdesk.adapters.outbound.vectorstore import RAGSearchResult
 from helpdesk.config import Settings
+
+
+class FakeStructuredLLM:
+    def __init__(self, parent: "FakeChatOpenAI", schema: type[Any]) -> None:
+        self.parent = parent
+        self.schema = schema
+
+    def invoke(self, messages: Any) -> Any:
+        self.parent.invoked_messages.append(messages)
+        if self.parent.error is not None:
+            raise self.parent.error
+        return self.parent.structured_response
 
 
 class FakeChatOpenAI:
@@ -23,6 +40,17 @@ class FakeChatOpenAI:
         self.temperature = temperature
         self.timeout = timeout
         self.api_key = api_key
+        self.invoked_messages: list[Any] = []
+        self.structured_schemas: list[type[Any]] = []
+        self.structured_response: Any = ClassificationLLMResponse(
+            category=TicketCategory.AUTOMATIC,
+            justification="La base de conocimiento responde completamente la consulta.",
+        )
+        self.error: Exception | None = None
+
+    def with_structured_output(self, schema: type[Any]) -> FakeStructuredLLM:
+        self.structured_schemas.append(schema)
+        return FakeStructuredLLM(parent=self, schema=schema)
 
 
 class FakeVectorRAGService:
@@ -223,3 +251,131 @@ def test_process_rag_skips_search_when_query_is_empty(
         "sources": [],
         "history": ["RAG search skipped: empty query"],
     }
+
+
+def test_classify_with_context_returns_automatic_category_and_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.AUTOMATIC,
+        justification="Procedimiento estándar con alta confianza en la documentación.",
+    )
+
+    state = _make_state(
+        query="¿Cómo reseteo mi contraseña?",
+        rag_context="Puedes resetear tu contraseña desde el perfil.",
+        confidence=0.88,
+    )
+
+    update = service.classify_with_context(state)
+
+    assert update == {
+        "category": TicketCategory.AUTOMATIC,
+        "history": [
+            "Classified as: automatic",
+            "Justification: Procedimiento estándar con alta confianza en la documentación.",
+        ],
+    }
+    assert service.llm.structured_schemas == [ClassificationLLMResponse]
+    assert len(service.llm.invoked_messages) == 1
+    formatted_text = service.llm.invoked_messages[0][0].content
+    assert "¿Cómo reseteo mi contraseña?" in formatted_text
+    assert "Puedes resetear tu contraseña desde el perfil." in formatted_text
+    assert "0.88" in formatted_text
+
+
+def test_classify_with_context_returns_escalated_category_and_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.ESCALATED,
+        justification="Requiere acceso a sistemas internos de facturación.",
+    )
+
+    state = _make_state(
+        query="Necesito reembolso de factura duplicada",
+        rag_context="No se encontró información suficiente.",
+        confidence=0.25,
+    )
+
+    update = service.classify_with_context(state)
+
+    assert update == {
+        "category": TicketCategory.ESCALATED,
+        "history": [
+            "Classified as: escalated",
+            "Justification: Requiere acceso a sistemas internos de facturación.",
+        ],
+    }
+
+
+def test_classify_with_context_escalates_without_llm_when_query_is_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    update = service.classify_with_context(_make_state(query="   ", confidence=0.95))
+
+    assert service.llm.invoked_messages == []
+    assert update == {
+        "category": TicketCategory.ESCALATED,
+        "history": [
+            "Classification skipped: empty query",
+            "Classified as: escalated",
+        ],
+    }
+
+
+def test_classify_with_context_falls_back_to_automatic_on_error_with_high_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.llm.error = RuntimeError("OpenAI timeout")
+
+    update = service.classify_with_context(
+        _make_state(
+            query="¿Cómo cambio mi contraseña?",
+            rag_context="Guía de contraseña.",
+            confidence=0.60,
+        )
+    )
+
+    assert update == {
+        "category": TicketCategory.AUTOMATIC,
+        "history": [
+            "Classification error, using confidence fallback (0.60): automatic",
+        ],
+    }
+    assert "Error classifying helpdesk query" in caplog.text
+
+
+def test_classify_with_context_falls_back_to_escalated_on_error_with_low_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.llm.error = RuntimeError("OpenAI rate limit")
+
+    update = service.classify_with_context(
+        _make_state(
+            query="Error crítico en servidor de pagos",
+            rag_context="",
+            confidence=0.59,
+        )
+    )
+
+    assert update == {
+        "category": TicketCategory.ESCALATED,
+        "history": [
+            "Classification error, using confidence fallback (0.59): escalated",
+        ],
+    }
+    assert "Error classifying helpdesk query" in caplog.text

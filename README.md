@@ -32,7 +32,9 @@ Helpdesk ticket management API built with Python, FastAPI, LangChain, and LangGr
 │           │       └── health.py
 │           └── outbound/
 │               ├── graph/
-│               │   └── helpdesk_graph_service.py
+│               │   ├── helpdesk_graph_service.py
+│               │   ├── prompts.py
+│               │   └── schemas.py
 │               └── vectorstore/
 │                   ├── chroma_setup.py
 │                   ├── confidence_calculator.py
