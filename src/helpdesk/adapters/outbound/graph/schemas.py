@@ -19,6 +19,16 @@ class GraphRoute(StrEnum):
     WAIT = "wait"
 
 
+class GraphNode(StrEnum):
+    """Node identifiers in the helpdesk LangGraph workflow."""
+
+    PROCESS_RAG = "process_rag"
+    CLASSIFY_WITH_CONTEXT = "classify_with_context"
+    PROCESS_ESCALATION = "process_escalation"
+    PROCESS_HUMAN_RESPONSE = "process_human_response"
+    GENERATE_FINAL_RESPONSE = "generate_final_response"
+
+
 class ClassificationLLMResponse(BaseModel):
     """Structured output returned by the LLM when classifying a ticket with RAG context."""
 

@@ -3,11 +3,13 @@ from operator import add
 from typing import Annotated, Any, TypedDict
 
 from langchain_openai import ChatOpenAI
+from langgraph.graph import END, START, StateGraph
 from pydantic import SecretStr
 
 from helpdesk.adapters.outbound.graph.prompts import CLASSIFY_WITH_CONTEXT_PROMPT
 from helpdesk.adapters.outbound.graph.schemas import (
     ClassificationLLMResponse,
+    GraphNode,
     GraphRoute,
     TicketCategory,
 )
@@ -50,7 +52,7 @@ class HelpdeskGraphService:
             chroma_path=self.settings.chromadb_path,
             settings=self.settings,
         )
-        self.graph: Any | None = None
+        self.graph: StateGraph | None = None
 
     def process_rag(self, state: HelpdeskState) -> dict[str, Any]:
         """Query the RAG service with the ticket query and return state updates."""
@@ -217,6 +219,44 @@ class HelpdeskGraphService:
             return GraphRoute.PROCESS_HUMAN
 
         return GraphRoute.WAIT
+
+    def create_graph(self) -> StateGraph:
+        """Build the helpdesk StateGraph with all nodes, edges, and conditional routes."""
+        graph = StateGraph(HelpdeskState)
+
+        graph.add_node(GraphNode.PROCESS_RAG, self.process_rag)
+        graph.add_node(GraphNode.CLASSIFY_WITH_CONTEXT, self.classify_with_context)
+        graph.add_node(GraphNode.PROCESS_ESCALATION, self.process_escalation)
+        graph.add_node(GraphNode.PROCESS_HUMAN_RESPONSE, self.process_human_response)
+        graph.add_node(GraphNode.GENERATE_FINAL_RESPONSE, self.generate_final_response)
+
+        graph.add_edge(START, GraphNode.PROCESS_RAG)
+        graph.add_edge(GraphNode.PROCESS_RAG, GraphNode.CLASSIFY_WITH_CONTEXT)
+
+        graph.add_conditional_edges(
+            GraphNode.CLASSIFY_WITH_CONTEXT,
+            self.decide_from_classification,
+            {
+                GraphRoute.FINAL_RESPONSE: GraphNode.GENERATE_FINAL_RESPONSE,
+                GraphRoute.ESCALATE: GraphNode.PROCESS_ESCALATION,
+            },
+        )
+
+        graph.add_conditional_edges(
+            GraphNode.PROCESS_ESCALATION,
+            self.decide_from_human,
+            {
+                GraphRoute.PROCESS_HUMAN: GraphNode.PROCESS_HUMAN_RESPONSE,
+                GraphRoute.WAIT: END,
+            },
+        )
+
+        graph.add_edge(GraphNode.PROCESS_HUMAN_RESPONSE, END)
+        graph.add_edge(GraphNode.GENERATE_FINAL_RESPONSE, END)
+
+        self.graph = graph
+        logger.info("Helpdesk StateGraph created successfully")
+        return self.graph
 
     def _create_llm(self) -> ChatOpenAI:
         """Validate LLM configuration and instantiate the ChatOpenAI client."""

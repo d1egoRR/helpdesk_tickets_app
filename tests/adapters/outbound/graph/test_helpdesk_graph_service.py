@@ -2,11 +2,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langgraph.graph import StateGraph
 from pydantic import SecretStr, ValidationError
 
 import helpdesk.adapters.outbound.graph.helpdesk_graph_service as graph_module
 from helpdesk.adapters.outbound.graph import (
     ClassificationLLMResponse,
+    GraphNode,
     GraphRoute,
     HelpdeskGraphService,
     HelpdeskState,
@@ -553,3 +555,129 @@ def test_decide_from_human_routes_to_wait_when_answer_is_missing_or_blank(
     route = service.decide_from_human(_make_state(human_answer=human_answer))
 
     assert route == GraphRoute.WAIT
+
+
+def test_create_graph_registers_nodes_and_assigns_graph_attribute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+
+    graph = service.create_graph()
+
+    assert isinstance(graph, StateGraph)
+    assert service.graph is graph
+    assert set(graph.nodes.keys()) == {
+        GraphNode.PROCESS_RAG,
+        GraphNode.CLASSIFY_WITH_CONTEXT,
+        GraphNode.PROCESS_ESCALATION,
+        GraphNode.PROCESS_HUMAN_RESPONSE,
+        GraphNode.GENERATE_FINAL_RESPONSE,
+    }
+
+
+def test_create_graph_executes_automatic_flow_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="Reset your password from profile settings.",
+        has_sufficient_context=True,
+        confidence=0.91,
+        sources=["faq", "manual"],
+    )
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.AUTOMATIC,
+        justification="Standard documented password reset flow.",
+    )
+
+    compiled = service.create_graph().compile()
+    result = compiled.invoke(_make_state(query="How do I reset my password?"))
+
+    assert result["category"] == TicketCategory.AUTOMATIC
+    assert result["human_required"] is False
+    assert result["final_answer"] == (
+        "Reset your password from profile settings.\n\nSources consulted: faq, manual"
+    )
+    assert result["history"] == [
+        "RAG search completed (MultiQueryRetriever)",
+        "Confidence=0.91",
+        "Sources=2",
+        "Sufficient context=True",
+        "Classified as: automatic",
+        "Justification: Standard documented password reset flow.",
+        "Final response generated automatically",
+    ]
+
+
+def test_create_graph_executes_escalation_wait_flow_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="No relevant information was found in the knowledge base.",
+        has_sufficient_context=False,
+        confidence=0.10,
+        sources=[],
+    )
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.ESCALATED,
+        justification="Requires billing system access.",
+    )
+
+    compiled = service.create_graph().compile()
+    result = compiled.invoke(_make_state(query="Refund duplicate invoice"))
+
+    assert result["category"] == TicketCategory.ESCALATED
+    assert result["human_required"] is True
+    assert result["final_answer"] is None
+    assert result["history"] == [
+        "RAG search completed (MultiQueryRetriever)",
+        "Confidence=0.10",
+        "Sources=0",
+        "Sufficient context=False",
+        "Classified as: escalated",
+        "Justification: Requires billing system access.",
+        "Escalated to human agent, awaiting intervention...",
+    ]
+
+
+def test_create_graph_executes_escalation_with_human_response_end_to_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dependencies(monkeypatch)
+    service = HelpdeskGraphService(settings=_make_settings())
+    service.rag.search_result = RAGSearchResult(
+        answer="No relevant information was found in the knowledge base.",
+        has_sufficient_context=False,
+        confidence=0.15,
+        sources=[],
+    )
+    service.llm.structured_response = ClassificationLLMResponse(
+        category=TicketCategory.ESCALATED,
+        justification="Requires manual refund approval.",
+    )
+
+    compiled = service.create_graph().compile()
+    result = compiled.invoke(
+        _make_state(
+            query="Refund duplicate invoice",
+            human_answer="Your refund has been issued.",
+        )
+    )
+
+    assert result["category"] == TicketCategory.ESCALATED
+    assert result["human_required"] is True
+    assert result["final_answer"] == "Your refund has been issued."
+    assert result["history"] == [
+        "RAG search completed (MultiQueryRetriever)",
+        "Confidence=0.15",
+        "Sources=0",
+        "Sufficient context=False",
+        "Classified as: escalated",
+        "Justification: Requires manual refund approval.",
+        "Escalated to human agent, awaiting intervention...",
+        "Human agent provided a response",
+    ]
