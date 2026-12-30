@@ -26,12 +26,19 @@ Helpdesk ticket management API built with Python, FastAPI, LangChain, and LangGr
 │   └── helpdesk/
 │       ├── config.py
 │       ├── main.py
+│       ├── domain/
+│       │   └── ticket.py
+│       ├── application/
+│       │   ├── ports.py
+│       │   └── ticket_service.py
 │       └── adapters/
 │           ├── inbound/
 │           │   └── http/
-│           │       └── health.py
+│           │       ├── health.py
+│           │       └── tickets.py
 │           └── outbound/
 │               ├── graph/
+│               │   ├── graph_ticket_workflow.py
 │               │   ├── helpdesk_graph_service.py
 │               │   ├── prompts.py
 │               │   └── schemas.py
@@ -54,7 +61,20 @@ Helpdesk ticket management API built with Python, FastAPI, LangChain, and LangGr
                 └── test_vector_rag_service.py
 ```
 
-Additional architectural layers (`domain`, `application`) will be added incrementally as ticket, chat, and AI agent use cases are implemented.
+## Tickets API
+
+The `ticket_id` (e.g. `TK-A1B2C3`) is used as the LangGraph `thread_id`; the SQLite checkpointer (`CHECKPOINT_DB_PATH`) persists ticket state between requests, so no sessions or extra database are needed.
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/tickets` | Body `{"query": "..."}`. Returns `201` with the ticket: `resolved` (automatic answer) or `pending_human` |
+| GET | `/tickets/{ticket_id}` | Ticket status and `final_answer` once available (poll this) |
+| GET | `/tickets/pending` | Tickets awaiting a human agent (includes `rag_answer` as context) |
+| POST | `/tickets/{ticket_id}/human-answer` | Body `{"answer": "..."}`. Resumes the workflow; `404` unknown ticket, `409` not pending |
+
+Flow: `POST /tickets` → if `pending_human`, an agent calls `GET /tickets/pending` and `POST /tickets/{id}/human-answer` → the user polls `GET /tickets/{id}` until `status` is `resolved`.
+
+Note: the workflow service is built on first ticket request, so `OPENAI_API_KEY` and the ChromaDB index are required for `/tickets` endpoints.
 
 ## Configuration
 
